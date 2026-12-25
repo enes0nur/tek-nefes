@@ -10,11 +10,15 @@ export interface World {
   /** İki nokta arasında engel yoksa true. */
   clear(a: THREE.Vector3, b: THREE.Vector3): boolean;
   eye: THREE.Vector3;
-  escape?: [number, number][];
+  escape?: [number, number, number?][];
+  /** Kaçış noktasında bekleme (sn). */
+  board: number;
   exits?: [number, number][];
   /** Keskin nişancı atışları arasında oyuncuya tanınan süre. */
   sniperPause: number;
   raiseAlarm(): void;
+  /** Kaçacak hedef telaşla yola çıktı. */
+  vipRuns(): void;
   shootAtPlayer(p: Person, chance: number, damage: number): void;
   escaped(p: Person): void;
   glintWarning(): void;
@@ -27,21 +31,24 @@ const C = new THREE.Vector3();
 const toPlayer = (p: Person, w: World) => Math.atan2(w.eye.x - p.pos.x, w.eye.z - p.pos.z);
 
 export function makeSuspicious(p: Person, w: World, delay = 0) {
-  if (!p.alive || p.out || p.alerted || p.def.role === 'plate') return;
+  if (p.riding || p.asleep || !p.alive || p.out || p.alerted || p.def.role === 'plate') return;
   if (p.def.role === 'civil') return panic(p, w);
   if (p.def.role === 'sniper') return;
-  if (p.state === 'suspect' && p.timer < 5) return makeAlert(p, w);
+  if (p.state === 'flee' || (p.state === 'suspect' && p.timer < 5)) return makeAlert(p, w);
   p.state = 'suspect';
   p.timer = 6 + delay;
 }
 
 export function makeAlert(p: Person, w: World) {
-  if (!p.alive || p.out || p.alerted || p.def.role === 'plate' || p.def.role === 'sniper') return;
+  if (p.riding || p.asleep || !p.alive || p.out || p.alerted || p.def.role === 'plate' || p.def.role === 'sniper') return;
   if (p.def.role === 'civil') return panic(p, w);
   p.alerted = true;
   p.shoutT = 1.4;
   w.raiseAlarm();
   if (p.def.role === 'hvt') {
+    if (p.state === 'flee') return;
+    p.indoors = false;
+    w.vipRuns();
     p.state = 'flee';
     p.timer = 0.9;
     p.route = [...(w.escape ?? [])];
@@ -50,6 +57,26 @@ export function makeAlert(p: Person, w: World) {
   p.state = 'cover';
   p.goal = findCover(p, w);
   p.timer = 0;
+}
+
+/** Lambası sönen en yakın muhafız siperinden çıkıp bakmaya gider. */
+export function lure(w: World, x: number, y: number, z: number, to: [number, number]): Person | null {
+  let best: Person | null = null, bestD = 18;
+  for (const p of w.people) {
+    if (!p.armed || p.def.role === 'sniper' || p.def.y !== undefined || !p.alive || p.out || p.alerted || p.lame || p.riding) continue;
+    if (p.state !== 'patrol' && p.state !== 'suspect') continue;
+    const d = Math.hypot(p.pos.x - x, p.pos.z - z);
+    if (d >= bestD || Math.abs(p.pos.y - y) > 7) continue;
+    if (!w.clear(A.set(p.pos.x, p.pos.y + 0.6, p.pos.z), B.set(to[0], w.ground(...to) + 0.6, to[1]))) continue;
+    best = p;
+    bestD = d;
+  }
+  if (best) {
+    best.state = 'lure';
+    best.goal = new THREE.Vector3(to[0], 0, to[1]);
+    best.timer = 6;
+  }
+  return best;
 }
 
 function panic(p: Person, w: World) {
@@ -113,6 +140,7 @@ export function updatePerson(p: Person, w: World, dt: number) {
   }
   const { role, path } = p.def;
   // Bacağı kırılan yürüyemez: olduğu yerde çöker, silahı varsa oradan ateş eder
+  if (p.riding || p.asleep || (p.indoors && p.state === 'patrol')) return;
   if (p.lame && p.state !== 'fight' && p.state !== 'cower') {
     p.vel.set(0, 0, 0);
     p.state = p.armed ? 'fight' : 'cower';
@@ -168,6 +196,21 @@ export function updatePerson(p: Person, w: World, dt: number) {
       p.turn(toPlayer(p, w) + Math.sin(p.phase * 1.3) * 0.9, dt, 3);
       if (p.timer <= 0) p.state = 'patrol';
       return;
+    case 'lure': {
+      // Işığın altına gelir, 6 sn bakınır, sonra yerine döner
+      p.aim = damp(p.aim, 0.25, 4, dt);
+      if (p.goal) {
+        if (p.moveTo(p.goal.x, p.goal.z, 1.9, dt)) p.goal = null;
+      } else if (p.timer > 0) {
+        p.timer -= dt;
+        p.turn(toPlayer(p, w) + Math.sin(p.phase * 1.1) * 1.1, dt, 2.5);
+      } else if (p.moveTo(path[0][0], path[0][1], speed, dt)) {
+        p.wp = 1;
+        p.state = 'patrol';
+      }
+      p.pos.y = w.ground(p.pos.x, p.pos.z);
+      return;
+    }
     case 'cover': {
       p.aim = damp(p.aim, 0.2, 5, dt);
       if (p.shoutT > 0.9) return void p.vel.set(0, 0, 0);
@@ -202,16 +245,23 @@ export function updatePerson(p: Person, w: World, dt: number) {
       return;
     }
     case 'flee': {
+      p.crouch = damp(p.crouch, 0, 6, dt);
       p.timer -= dt;
       if (p.timer > 0) return;
       const next = p.route[0];
       if (!next) {
+        p.vel.set(0, 0, 0);
+        p.boardT += dt;
+        if (role === 'hvt' && p.boardT < w.board) return;
         p.state = 'gone';
         w.escaped(p);
         return;
       }
-      if (p.moveTo(next[0], next[1], role === 'hvt' ? 3.6 : 4.4, dt)) p.route.shift();
-      p.pos.y = w.ground(p.pos.x, p.pos.z);
+      const run = role !== 'hvt' ? 4.4 : p.alerted ? 3.6 : 2.4;
+      const left = Math.hypot(next[0] - p.pos.x, next[1] - p.pos.z);
+      if (p.moveTo(next[0], next[1], run, dt)) p.route.shift();
+      if (next[2] !== undefined) p.pos.y += (next[2] - p.pos.y) * Math.min(1, (run * dt) / Math.max(left, 0.001));
+      else if (p.def.y === undefined) p.pos.y = w.ground(p.pos.x, p.pos.z);
       return;
     }
     case 'cower':
@@ -271,7 +321,7 @@ function updateSniper(p: Person, w: World, dt: number) {
 
 /** Vurulmadan yakınından mermi geçen nişancı hemen siner ve yer değiştirir. */
 export function suppressSniper(p: Person) {
-  if (p.def.role !== 'sniper' || !p.alive || p.state === 'cover' || (p.state === 'suspect' && p.timer > 2.2)) return;
+  if (p.def.role !== 'sniper' || p.asleep || !p.alive || p.state === 'cover' || (p.state === 'suspect' && p.timer > 2.2)) return;
   p.state = 'suspect';
   p.glint = 0;
   p.timer = 2.2;

@@ -142,6 +142,17 @@ export class Sfx {
     this.burst({ t, dur: 0.12, gain, from: metal ? 5200 : 1500, to: metal ? 2600 : 200, type: metal ? 'bandpass' : 'lowpass', q: metal ? 6 : 0.7 });
     if (metal) this.tone({ t, dur: 0.35, gain: gain * 0.4, type: 'triangle', from: 1900, to: 1500 });
   }
+  explosion(distance: number) {
+    const t = distance / 340, gain = clamp(1.2 - distance / 500, 0.4, 1.1);
+    this.burst({ t, dur: 0.25, gain, from: 5000, to: 400 });
+    this.burst({ t, dur: 1.5, gain: gain * 0.8, from: 900, to: 50 });
+    this.tone({ t, dur: 0.9, gain, from: 95, to: 24 });
+  }
+  glass(distance: number) {
+    const t = distance / 340;
+    [0, 0.05, 0.13, 0.2].forEach((d, i) => this.tone({ t: t + d, dur: 0.12, gain: 0.09 / (i * 0.5 + 1), type: 'triangle', from: 3900 - i * 430, to: 2900 - i * 300 }));
+    this.burst({ t, dur: 0.18, gain: 0.25, type: 'highpass', from: 4200 });
+  }
   enemyShot(distance: number, pan: number) {
     this.burst({ dur: 0.05, gain: 0.5, type: 'highpass', from: 3200, pan });
     this.burst({ t: Math.min(0.6, distance / 340), dur: 0.4, gain: 0.4, from: 1800, to: 160, pan });

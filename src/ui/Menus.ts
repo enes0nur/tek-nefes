@@ -43,7 +43,7 @@ export class Menus {
     const touch = matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
     this.root.innerHTML = `
       <div class="menu">
-        <h1>Tek<br>Nefes</h1>
+        <h1>Tek <br>Nefes</h1>
         <div class="card missions">
           ${LEVELS.map((l, i) => {
             const open = this.unlocked(i);
@@ -60,6 +60,8 @@ export class Menus {
           </div>
         </div>
       </div>`;
+    // Kısa ekranda liste kayar; seçili görev görünür kalsın
+    this.root.querySelector('.mission[aria-current=true]')?.scrollIntoView({ block: 'nearest' });
   }
 
   private panelHtml(touch: boolean): string {
@@ -106,7 +108,7 @@ export class Menus {
 
   result(def: LevelDef, r: Result, earned: number, next: LevelDef | null) {
     const acc = r.shots ? Math.round((r.hits / r.shots) * 100) : 0;
-    const missing = [acc < 70 ? 'isabet oranı en az %70 olsun' : '', r.quiet ? '' : def.id === 'kar' ? 'sağlığın 60’ın üstünde kalsın' : 'alarm çalmasın'].filter(Boolean);
+    const missing = [acc < 70 ? 'isabet oranı en az %70 olsun' : '', r.quiet ? '' : def.duel ? 'sağlığın 60’ın üstünde kalsın' : 'alarm çalmasın'].filter(Boolean);
     this.root.innerHTML = `<div class="modal"><div class="card" role="dialog" aria-label="Görev sonucu">
       <h2>${r.win ? 'Görev tamam' : 'Görev başarısız'}</h2>
       ${r.win ? stars(r.stars) : `<p>${r.reason}</p>`}

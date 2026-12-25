@@ -27,10 +27,10 @@ b { font-weight: 400; }
 /* ---- Menü ---- */
 #ui { position: fixed; inset: 0; }
 #ui:empty { pointer-events: none; }
-.menu { height: 100%; padding: clamp(16px, 3.4vh, 40px) clamp(16px, 3vw, 52px); display: grid; grid-template: auto 1fr / minmax(300px, 390px) minmax(0, 1fr); gap: clamp(12px, 2.4vh, 26px) clamp(16px, 3vw, 48px); overflow: auto; }
+.menu { height: 100%; padding: clamp(16px, 3.4vh, 40px) clamp(16px, 3vw, 52px); display: grid; grid-template: auto minmax(0, 1fr) / minmax(300px, 390px) minmax(0, 1fr); gap: clamp(12px, 2.4vh, 26px) clamp(16px, 3vw, 48px); overflow: auto; }
 .menu h1 { font-size: clamp(52px, 8.4vw, 116px); line-height: .82; font-weight: 700; color: var(--lit); text-shadow: 0 5px 0 var(--ink), 5px 5px 0 var(--ink), -3px 0 0 var(--ink), 3px 0 0 var(--ink), 0 -3px 0 var(--ink); grid-column: 1 / -1; }
 .card { background: var(--paper); clip-path: var(--cut); padding: 20px 22px; }
-.missions { align-self: end; padding: 12px; display: grid; gap: 3px; }
+.missions { align-self: end; padding: 12px; display: grid; gap: 3px; max-height: 100%; overflow-y: auto; }
 .mission { display: grid; grid-template-columns: 62px 1fr auto; gap: 12px; align-items: center; padding: 8px 10px; min-height: 54px; width: 100%; }
 .mission .m { font-size: 31px; line-height: 1; text-align: right; border-right: 4px solid var(--ink); padding-right: 10px; align-self: stretch; display: grid; align-content: center; }
 .mission b { font-size: 24px; line-height: 1; display: block; }
@@ -100,6 +100,8 @@ b { font-weight: 400; }
 .targets i { width: 18px; height: 22px; background: #ff6a4d; box-shadow: 0 0 0 3px var(--ink); clip-path: none; }
 .targets i.off { background: #48636a; }
 .status { margin-top: 10px; font-size: 21px; }
+.clock { margin-top: 10px; font-size: 27px; }
+.clock.late { color: #ff8468; }
 .status[data-s=suphe] { color: #ffd23f; }
 .status[data-s=alarm] { color: #ff8468; }
 .wind { top: 20px; left: 50%; transform: translateX(-50%); display: flex; gap: 12px; align-items: center; font-size: 28px; }
@@ -140,8 +142,11 @@ b { font-weight: 400; }
   .nav { justify-content: flex-start; }
   .set { grid-template-columns: 1fr; gap: 6px; }
 }
+@media (max-height: 960px) and (min-width: 861px) {
+  .menu h1 br { display: none; }
+}
 @media (max-height: 760px) and (min-width: 861px) {
   .menu h1 { font-size: clamp(44px, 6.4vw, 78px); }
-  .mission { min-height: 46px; padding-block: 5px; }
+  .mission { min-height: 46px; padding-block: 3px; }
 }
 @media (prefers-reduced-motion: reduce) { .mark.on { animation-timing-function: linear; } }

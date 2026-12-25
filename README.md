@@ -32,6 +32,8 @@ Yayınlamak için `dist/index.html` dosyasını zip'leyip itch.io'ya "HTML" proj
 ## Nerede ne var
 
 - `src/levels/index.ts`: görevler (harita, düşman yolları, rüzgâr, metinler). Yeni görev buraya eklenir.
+- `src/levels/chapter2.ts`: Gemini 4 Neon ile tasarlanan son dört görev (sönen lambalar, yakıt varilleri, konvoy, geri sayım)
+- `src/gameplay/Convoy.ts`: hareketli araçlar
 - `src/levels/LevelBuilder.ts`: bina, kasa, ağaç gibi harita parçaları; kurşun geçiren malzemeler (`SOFT`)
 - `src/gameplay/Ballistics.ts`: yerçekimi, rüzgâr, sıfırlama mesafesi
 - `src/gameplay/Anatomy.ts`: kemik, eklem ve organların yeri; hangi yaranın ne yaptığı

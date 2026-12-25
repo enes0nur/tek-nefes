@@ -1,4 +1,5 @@
 import { smooth } from '../core/rng';
+import { CHAPTER_TWO } from './chapter2';
 import type { LevelDef, PersonDef } from './types';
 
 const wave = (x: number, z: number) => Math.sin(x * 0.07 + z * 0.03) * 0.5 + Math.sin(z * 0.09 - x * 0.04) * 0.5;
@@ -218,6 +219,7 @@ const pazar: LevelDef = {
     b.flag(0, -170, 9, 0xd8412f); b.flag(28, -170, 7, 0xd8412f, 23.5);
     b.scatter(46, [-170, 170, -330, -60], (x, z) => Math.abs(x) > 72 || z < -222, (x, z, r) => b.tree(x, z, 1.2 + r, r > 0.5 ? 0x5f9a45 : 0x86a84a));
   },
+  vip: { flee: 'Tüccar kaçıyor', lost: 'Tüccar kaçtı.' },
   escape: [[-26, -164], [-27, -190], [-27, -204]],
   exits: [[-38, -165], [36, -174], [-34, -84], [32, -84]],
   people: [
@@ -258,6 +260,7 @@ const kar: LevelDef = {
   light: { sun: 0xffc090, sunInt: 2.3, sky: 0xb0b8ea, ground: 0x7d7a9a, hemiInt: 1.7, dir: [0.75, 0.42, 0.35] },
   tint: 0xffffff,
   snow: true,
+  duel: true,
   mags: 5,
   ground: (x, z) => wave(x, z) * 0.5 * smooth(20, 60, Math.abs(x)) + Math.max(smooth(80, 170, Math.abs(x)), smooth(-290, -380, z)) * 38,
   groundTex: 'snow',
@@ -324,4 +327,4 @@ export const RANGE: LevelDef = {
   ],
 };
 
-export const LEVELS: LevelDef[] = [depo, liman, vadi, pazar, kar];
+export const LEVELS: LevelDef[] = [depo, liman, vadi, pazar, kar, ...CHAPTER_TWO];

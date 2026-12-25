@@ -23,6 +23,32 @@ export interface PersonDef {
   outfit?: Outfit;
   /** Keskin nişancının değiştirdiği mevziler [x, y, z]. */
   spots?: [number, number, number][];
+  /** Konvoy aracında gider; araç durunca (varsa) iner. dx, araç merkezine göre. */
+  ride?: { car: 'truck' | 'van'; dx: number };
+  /** Konvoy durana kadar pusuda bekler. */
+  asleep?: boolean;
+  /** Yola çıkana kadar binanın içindedir; görünmez ve vurulmaz. */
+  indoors?: boolean;
+}
+
+export interface ConvoyDef {
+  y: number;
+  z: number;
+  from: number;
+  to: number;
+  speed: number;
+  /** Araçların görünmesinden önceki süre (sn). */
+  delay: number;
+}
+
+/** Kaçan hedefin adı ve kaçışla ilgili metinler. */
+export interface VipDef {
+  flee: string;
+  lost: string;
+  /** Alarm olmasa da bu saniyede yola çıkar. */
+  leaveAt?: number;
+  /** Kaçış noktasında bekleme (sn). */
+  board?: number;
 }
 
 export interface LevelDef {
@@ -43,6 +69,13 @@ export interface LevelDef {
   light: { sun: number; sunInt: number; sky: number; ground: number; hemiInt: number; dir: [number, number, number] };
   tint: number;
   snow?: boolean;
+  rain?: boolean;
+  /** Fark edilme yoktur: üçüncü yıldız alarm yerine sağlığa bakar. */
+  duel?: boolean;
+  /** Saniye. Kaçan hedef etkisiz kalınca sayaç durur. */
+  timeLimit?: number;
+  convoy?: ConvoyDef;
+  vip?: VipDef;
   practice?: boolean;
   mags: number;
   ground(x: number, z: number): number;
@@ -50,8 +83,8 @@ export interface LevelDef {
   groundColor(x: number, z: number, h: number): number;
   build(b: LevelBuilder): void;
   people: PersonDef[];
-  /** Kaçan hedefin izlediği yol. */
-  escape?: [number, number][];
+  /** Kaçan hedefin izlediği yol; üçüncü sayı verilirse o yüksekliğe çıkar ya da iner. */
+  escape?: [number, number, number?][];
   /** Panikleyen sivillerin çıkışları. */
   exits?: [number, number][];
 }

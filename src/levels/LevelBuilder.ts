@@ -6,6 +6,21 @@ import type { TexName } from '../rendering/Textures';
 import type { LevelDef } from './types';
 
 export interface Cover { x: number; y: number; z: number }
+/** Vurulunca tepki veren nesne. */
+export interface Prop {
+  kind: 'lamp' | 'barrel' | 'engine';
+  /** Dürbünde mesafenin altında görünen ad. */
+  label: string;
+  pos: THREE.Vector3;
+  box: Aabb;
+  alive: boolean;
+  node?: THREE.Object3D;
+  light?: THREE.PointLight;
+  /** Lamba sönünce en yakın muhafızın bakmaya geldiği nokta. */
+  lure?: [number, number];
+}
+/** Patlamanın dağıttığı ince siper. */
+export interface Panel { node: THREE.Object3D; box: Aabb; pos: THREE.Vector3; dust: number[] }
 export type Animated = (time: number, wind: THREE.Vector3) => void;
 
 /** Kurşun geçiren malzemeler: hız kaybı ve saçılan parçaların rengi. */
@@ -24,6 +39,8 @@ export class LevelBuilder {
   readonly covers: Cover[] = [];
   readonly dynamic = new THREE.Group();
   readonly animated: Animated[] = [];
+  readonly props: Prop[] = [];
+  readonly panels: Panel[] = [];
   readonly rnd: Rng;
 
   constructor(readonly def: LevelDef) {
@@ -35,7 +52,9 @@ export class LevelBuilder {
   }
 
   collide(x: number, y: number, z: number, w: number, h: number, d: number, metal = false, soft?: Soft) {
-    this.colliders.push({ ...(soft ? SOFT[soft] : {}), minX: x - w / 2, maxX: x + w / 2, minY: y, maxY: y + h, minZ: z - d / 2, maxZ: z + d / 2, metal });
+    const box: Aabb = { ...(soft ? SOFT[soft] : {}), minX: x - w / 2, maxX: x + w / 2, minY: y, maxY: y + h, minZ: z - d / 2, maxZ: z + d / 2, metal };
+    this.colliders.push(box);
+    return box;
   }
 
   solid(tex: TexName, x: number, y: number, z: number, w: number, h: number, d: number, color: number, soft: Soft | undefined = tex === 'wood' ? 'wood' : undefined) {
@@ -282,6 +301,124 @@ export class LevelBuilder {
     this.geo.box('gun', x, y, z, 0.42, 0.4, 0.42, 0x3d4448);
     this.geo.box('plain', x, y + h, z, 0.5, 0.55, 0.5, lit ? 0xffdc9a : 0xf0ecd8, { glow: lit });
     this.geo.box('gun', x, y + h + 0.55, z, 0.62, 0.14, 0.62, 0x3d4448);
+  }
+
+  /** Sahneye sönük olmayan nokta ışık ekler. */
+  glowLight(x: number, y: number, z: number, color: number, power: number, reach: number) {
+    const l = new THREE.PointLight(color, power, reach, 1.6);
+    l.position.set(x, y, z);
+    this.dynamic.add(l);
+    return l;
+  }
+
+  /** Kırılabilen sokak lambası: sönünce en yakın muhafız `lure` noktasına bakmaya gelir. */
+  breakLamp(x: number, z: number, lure: [number, number], h = 5) {
+    const y = this.h(x, z);
+    this.geo.box('gun', x, y, z, 0.18, h, 0.18, 0x59636a);
+    this.geo.box('gun', x, y, z, 0.5, 0.4, 0.5, 0x59636a);
+    this.geo.box('gun', x, y + h + 0.7, z, 0.95, 0.16, 0.95, 0x59636a);
+    const g = new GeometryBuilder();
+    g.box('plain', 0, 0, 0, 0.72, 0.7, 0.72, 0xffd884, { glow: true });
+    const node = g.build(false);
+    node.position.set(x, y + h, z);
+    this.dynamic.add(node);
+    const light = this.glowLight(x, y + h - 0.3, z + 0.6, 0xffc46a, 170, 26);
+    this.addProp({ kind: 'lamp', label: 'Lamba', node, light, lure, pos: new THREE.Vector3(x, y + h + 0.35, z), box: this.collide(x, y + h - 0.1, z, 0.9, 0.9, 0.9) });
+  }
+
+  /** Patlayan kırmızı yakıt varili. */
+  fuelBarrel(x: number, z: number, y = this.h(x, z)) {
+    const g = new GeometryBuilder();
+    g.cylinder('gun', 0, 0, 0, 0.58, 1.55, 0xc8232c, 10);
+    g.cylinder('gun', 0, 0.62, 0, 0.61, 0.3, 0xffd23f, 10);
+    const node = g.build(true);
+    node.position.set(x, y, z);
+    this.dynamic.add(node);
+    this.addProp({ kind: 'barrel', label: 'Yakıt varili', node, pos: new THREE.Vector3(x, y + 0.8, z), box: this.collide(x, y, z, 1.1, 1.55, 1.1, true) });
+  }
+
+  private addProp(p: Omit<Prop, 'alive'>) {
+    const prop: Prop = { ...p, alive: true };
+    prop.box.prop = prop;
+    this.props.push(prop);
+  }
+
+  /** Kurşun geçiren, patlamada dağılan ince siper. */
+  panel(x: number, z: number, w: number, h: number, soft: 'wood' | 'sheet', color: number, y = this.h(x, z)) {
+    const g = new GeometryBuilder();
+    g.box(soft === 'wood' ? 'wood' : 'metal', 0, 0, 0, w, h, 0.16, color);
+    const node = g.build(true);
+    node.position.set(x, y, z);
+    this.dynamic.add(node);
+    this.panels.push({ node, box: this.collide(x, y, z, w, h, 0.16, soft === 'sheet', soft), pos: new THREE.Vector3(x, y + h / 2, z), dust: SOFT[soft].dust });
+  }
+
+  /** Geniş, ışıklı penceresi oyuncuya bakan ahşap kulübe; içindeki kişi siluet olarak görünür. */
+  hut(x: number, z: number, w: number, d: number, color: number, y = this.h(x, z)) {
+    const h = 3.3, front = z + d / 2, win = Math.min(2.6, w - 1.6), side = (w - win) / 2;
+    this.solid('wood', x, y, front, w, 1, 0.2, color);
+    this.solid('wood', x, y + 2.75, front, w, h - 2.75, 0.2, color);
+    for (const s of [-1, 1]) {
+      this.solid('wood', x + s * (win / 2 + side / 2), y + 1, front, side, 1.75, 0.2, color);
+      this.solid('wood', x + s * (w / 2), y, z, 0.2, h, d, color);
+    }
+    this.solid('wood', x, y, z - d / 2, w, h, 0.2, color);
+    this.geo.box('plain', x, y + 0.2, z - d / 2 + 0.16, w - 0.4, h - 0.4, 0.06, 0xf2b84b, { glow: true });
+    this.geo.gable('metal', 'wood', x, y + h, z, w + 0.8, 1.3, d + 0.8, 'x', 0x5c6a72, color);
+    this.collide(x, y + h, z, w + 0.6, 0.6, d + 0.6, true, 'sheet');
+  }
+
+  /** Silindir depo: çarpışması kutu olarak yaklaşıktır. */
+  tank(x: number, z: number, r: number, h: number, color: number, band = 0xc8232c) {
+    const y = this.h(x, z);
+    this.geo.cylinder('metal', x, y, z, r, h, color, 16);
+    this.geo.cylinder('gun', x, y + h * 0.72, z, r + 0.08, h * 0.1, band, 16);
+    this.geo.cylinder('metal', x, y + h, z, r + 0.15, r * 0.22, color, 16, r * 0.35);
+    this.collide(x, y, z, r * 2, h, r * 1.42);
+    this.collide(x, y, z, r * 1.42, h, r * 2);
+  }
+
+  /** Bacada titreyen alev. */
+  flare(x: number, z: number, h: number) {
+    const y = this.h(x, z);
+    this.geo.cylinder('gun', x, y, z, 0.5, h, 0x59463f, 8);
+    this.collide(x, y, z, 0.9, h, 0.9, true);
+    const flames = [[1.3, 1.8, 0xe8602a], [0.85, 2.7, 0xffa53a], [0.45, 1.6, 0xffe9a0]].map(([w, fh, c]) => {
+      const g = new GeometryBuilder();
+      g.box('plain', 0, 0, 0, w, fh, w, c, { glow: true });
+      const m = g.build(false);
+      m.position.set(x, y + h, z);
+      this.dynamic.add(m);
+      return m;
+    });
+    const light = this.glowLight(x, y + h + 1.5, z + 1, 0xff8a3a, 260, 60);
+    this.animated.push((t, wind) => {
+      flames.forEach((m, i) => {
+        m.scale.y = 0.8 + 0.25 * Math.sin(t * (9 + i * 4) + i) + 0.12 * Math.sin(t * 23 + i * 2);
+        m.rotation.z = -wind.x * 0.05;
+        m.rotation.y = Math.floor(t * 8 + i) * 0.7;
+      });
+      light.intensity = 240 + 50 * Math.sin(t * 13);
+    });
+  }
+
+  helicopter(x: number, y: number, z: number, color = 0x3f5148) {
+    const g = this.geo;
+    g.box('gun', x, y + 0.7, z, 5, 2.2, 2.3, color);
+    g.box('window', x - 2.3, y + 1.4, z, 1.1, 1.3, 2.1, 0xffffff, { fit: true });
+    g.box('plain', x + 0.3, y + 0.8, z + 1.17, 1.5, 1.8, 0.06, 0x1a2026);
+    g.box('gun', x + 5, y + 1.9, z, 5.4, 0.6, 0.6, color);
+    g.box('gun', x + 7.5, y + 1.9, z, 0.7, 2, 0.2, 0xd63638);
+    g.box('gun', x, y + 2.9, z, 0.5, 0.6, 0.5, 0x2b2d30);
+    for (const s of [-0.9, 0.9]) { g.box('gun', x, y, z + s, 4.6, 0.14, 0.16, 0x2b2d30); for (const k of [-1.4, 1.4]) g.box('gun', x + k, y, z + s, 0.12, 0.8, 0.12, 0x2b2d30); }
+    this.collide(x, y + 0.7, z, 5.6, 2.2, 2.3, true);
+    const r = new GeometryBuilder();
+    r.box('gun', 0, 0, 0, 11, 0.09, 0.42, 0x2b2d30);
+    r.box('gun', 0, 0, 0, 0.42, 0.09, 11, 0x2b2d30);
+    const rotor = r.build(false);
+    rotor.position.set(x, y + 3.5, z);
+    this.dynamic.add(rotor);
+    this.animated.push((t) => { rotor.rotation.y = t * 17; });
   }
 
   /** Rüzgârı okumak için bayrak: yönü ve dalgası gerçek rüzgârı gösterir. */

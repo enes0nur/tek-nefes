@@ -3,7 +3,7 @@ import { Sfx } from '../core/Audio';
 import type { Input } from '../core/Input';
 import { clamp, damp, smooth } from '../core/rng';
 import type { SaveData } from '../core/Save';
-import { LevelBuilder } from '../levels/LevelBuilder';
+import { LevelBuilder, type Prop } from '../levels/LevelBuilder';
 import type { LevelDef } from '../levels/types';
 import { BoxBatch } from '../rendering/BoxBatch';
 import { disposeTree, GeometryBuilder } from '../rendering/GeometryBuilder';
@@ -14,7 +14,8 @@ import { makeRidges, makeSky } from '../rendering/Sky';
 import { XRay } from '../rendering/XRay';
 import { texture, textureMeters } from '../rendering/Textures';
 import { driftAngle, holdAngle, MIN_PIERCE_SPEED, pierce, segmentAabb, stepBullet, zeroAngle, type Aabb } from './Ballistics';
-import { makeAlert, makeSuspicious, suppressSniper, updatePerson, type World } from './EnemyAI';
+import { Convoy } from './Convoy';
+import { lure, makeAlert, makeSuspicious, suppressSniper, updatePerson, type World } from './EnemyAI';
 import { JOINTS, judge, traceWound } from './Anatomy';
 import { Person, type BodyHit, type Part } from './Person';
 import { rifleStats, type RifleStats } from './Upgrades';
@@ -46,6 +47,8 @@ interface Tracer { a: THREE.Vector3; d: THREE.Vector3; len: number; t: number; d
 const BASE_FOV = 58;
 const EYE = 1.62;
 const CROUCH_EYE = 0.72;
+/** Yakıt varilinin etki yarıçapı (m). */
+const BLAST = 8;
 const V1 = new THREE.Vector3();
 const V2 = new THREE.Vector3();
 const V3 = new THREE.Vector3();
@@ -65,6 +68,11 @@ export class Game {
   private sun = new THREE.DirectionalLight();
   private hemi = new THREE.HemisphereLight();
   private snow: THREE.Points | null = null;
+  private rain: THREE.LineSegments | null = null;
+  private convoy: Convoy | null = null;
+  private fuses: { t: number; prop: Prop }[] = [];
+  /** Görevin başından beri geçen süre. */
+  private missionT = 0;
 
   def!: LevelDef;
   people: Person[] = [];
@@ -97,6 +105,8 @@ export class Game {
   range = 0;
   /** Nişan alınan yüzeyi mermi deler mi? */
   soft = false;
+  /** Nişan alınan, vurulunca tepki veren nesnenin adı. */
+  propLabel = '';
   private holes: { p: THREE.Vector3; s: number }[] = [];
   private rangeT = 0;
 
@@ -124,7 +134,7 @@ export class Game {
   private outT = 0;
 
   // Mermi kamerası
-  cine: { bullet: Bullet | null; hold: number; at: THREE.Vector3; dir: THREE.Vector3; scale: number } | null = null;
+  cine: { bullet: Bullet | null; hold: number; at: THREE.Vector3; dir: THREE.Vector3; scale: number; wide?: boolean } | null = null;
   private orbit = 1;
   readonly xray = new XRay();
 
@@ -155,7 +165,8 @@ export class Game {
     if (this.levelRoot) disposeTree(this.levelRoot);
     if (this.sky) disposeTree(this.sky);
     if (this.snow) disposeTree(this.snow);
-    this.snow = null;
+    if (this.rain) disposeTree(this.rain);
+    this.snow = this.rain = null;
     this.particles.clear();
     this.bullets = [];
     this.tracers = [];
@@ -189,8 +200,10 @@ export class Game {
     this.levelRoot = new THREE.Group();
     this.levelRoot.add(b.geo.build(true), b.dynamic, this.makeGround(def), this.makePerch(def), makeRidges(def.ridge.colors, def.id.charCodeAt(1), def.ridge.height));
     if (def.snow) this.makeSnow();
+    if (def.rain) this.makeRain();
     s.add(this.sky, this.sun, this.sun.target, this.hemi, this.levelRoot, this.batch.mesh, this.glow.mesh);
     if (this.snow) s.add(this.snow);
+    if (this.rain) s.add(this.rain);
 
     this.people = def.people.map((p) => new Person(p, def.ground));
     this.world = {
@@ -201,8 +214,10 @@ export class Game {
       eye: this.eye,
       escape: def.escape,
       exits: def.exits,
+      board: def.vip?.board ?? 0,
       sniperPause: 0,
       raiseAlarm: () => this.raiseAlarm(),
+      vipRuns: () => { if (def.duel && def.vip) this.events.message(def.vip.flee, 'bad'); },
       shootAtPlayer: (p, chance, dmg) => this.enemyFire(p, chance, dmg),
       escaped: (p) => {
         if (p.def.role === 'hvt') this.hvtEscaped = true;
@@ -213,6 +228,9 @@ export class Game {
       },
     };
 
+    this.convoy = def.convoy ? new Convoy(def.convoy, b, this.people) : null;
+    this.fuses = [];
+    this.missionT = 0;
     this.stats = rifleStats(this.save);
     this.yaw = 0;
     this.pitch = -Math.atan2(def.perch.y, (def.range[0] + def.range[1]) / 2);
@@ -274,6 +292,15 @@ export class Game {
     this.snow.frustumCulled = false;
   }
 
+  private makeRain() {
+    const n = 480, p = new Float32Array(n * 6);
+    for (let i = 0; i < n; i++) { p[i * 6] = (Math.random() - 0.5) * 50; p[i * 6 + 1] = Math.random() * 34; p[i * 6 + 2] = -Math.random() * 45 - 2; }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(p, 3));
+    this.rain = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xb9cfdd, transparent: true, opacity: 0.4, depthWrite: false, fog: false }));
+    this.rain.frustumCulled = false;
+  }
+
   // ---------- Dünya sorguları ----------
   private cast(a: THREE.Vector3, b: THREE.Vector3): { t: number; box: Aabb } | null {
     let best = 2, box: Aabb | null = null;
@@ -284,6 +311,19 @@ export class Game {
       if (t >= 0 && t < best) { best = t; box = c; }
     }
     return box ? { t: best, box } : null;
+  }
+
+  /** Delinen siperin (branda, kulübe) içinde kalan ilk kişi. `lead`: öngörüde geçen süre. */
+  private inside(a: THREE.Vector3, b: THREE.Vector3, skip: Set<Person>, lead = 0) {
+    let best: { who: Person; body: BodyHit } | null = null;
+    for (const p of this.people) {
+      if (skip.has(p)) continue;
+      p.pos.addScaledVector(p.vel, lead);
+      const h = p.hit(a, b);
+      p.pos.addScaledVector(p.vel, -lead);
+      if (h && (!best || h.t < best.body.t)) best = { who: p, body: h };
+    }
+    return best;
   }
 
   clear(a: THREE.Vector3, b: THREE.Vector3) {
@@ -314,6 +354,7 @@ export class Game {
     let travelled = 0;
     this.range = 0;
     this.soft = false;
+    this.propLabel = '';
     for (let i = 0; i < 60; i++) {
       b.copy(a).addScaledVector(d, 10);
       const wall = this.cast(a, b);
@@ -324,6 +365,7 @@ export class Game {
       if (t <= 1) {
         this.range = travelled + t * 10;
         const loss = wall && t === wall.t ? wall.box.loss : undefined;
+        if (wall && t === wall.t) this.propLabel = wall.box.prop?.label ?? '';
         this.soft = loss !== undefined && this.stats.speed * (1 - loss) >= MIN_PIERCE_SPEED;
         return;
       }
@@ -431,17 +473,30 @@ export class Game {
         const h = t2.hit(q, p);
         t2.pos.copy(keep);
         if (!h || (wall && wall.t < h.t)) continue;
-        if (t2.soldier) {
-          const last = !!t2.def.target && !t2.out && this.targetsLeft === 1;
-          b.cine = true;
-          this.cine = { bullet: b, hold: 0, at: p.clone(), dir: b.v.clone().normalize(), scale: clamp((t + dt) / (last ? 1.7 : 0.95), 0.08, 1) };
-          this.orbit = Math.random() < 0.5 ? -1 : 1;
-        }
+        if (t2.soldier) this.follow(b, p, t + dt, t2);
         return;
       }
       if (p.y < this.def.ground(p.x, p.z)) return;
-      if (wall && !pierce(q.lerp(p, wall.t), p, v, wall.box)) return;
+      if (!wall) continue;
+      const prop = wall.box.prop, at = q.lerp(p, wall.t);
+      if (prop) {
+        if (prop.kind === 'barrel' && this.people.some((o) => o.soldier && !o.out && o.alive && o.pos.distanceTo(prop.pos) < BLAST)) this.follow(b, at, t + dt, null);
+        return;
+      }
+      if (!pierce(at, p, v, wall.box)) return;
+      const inner = this.inside(at, p, b.pierced, t);
+      if (inner) {
+        if (inner.who.soldier) this.follow(b, at, t + dt, inner.who);
+        return;
+      }
     }
+  }
+
+  private follow(b: Bullet, at: THREE.Vector3, eta: number, who: Person | null) {
+    const last = !!who?.def.target && !who.out && this.targetsLeft === 1;
+    b.cine = true;
+    this.cine = { bullet: b, hold: 0, at: at.clone(), dir: b.v.clone().normalize(), scale: clamp(eta / (last ? 1.7 : 0.95), 0.08, 1) };
+    this.orbit = Math.random() < 0.5 ? -1 : 1;
   }
 
   private endCine() {
@@ -457,6 +512,7 @@ export class Game {
     const a = (w.deg * Math.PI) / 180;
     this.wind.set(Math.sin(a) * w.speed * g, 0, -Math.cos(a) * w.speed * g);
 
+    if (this.mode === 'play') this.runMission(dt);
     this.world.sniperPause -= dt;
     for (const p of this.people) { updatePerson(p, this.world, dt); this.updateWounds(p, dt); }
     this.particles.update(dt, this.wind);
@@ -486,6 +542,115 @@ export class Game {
     this.checkEnd(dt);
   }
 
+  /** Göreve özgü akış: konvoy, fitiller, kendiliğinden yola çıkan hedef. */
+  private runMission(dt: number) {
+    this.missionT += dt;
+    for (const f of this.fuses.slice()) if ((f.t -= dt) <= 0) { this.fuses = this.fuses.filter((x) => x !== f); if (f.prop.alive) this.explode(f.prop, false); }
+    const e = this.convoy?.step(dt);
+    if (e === 'start') this.events.message('Konvoy tünelden çıktı', 'warn');
+    else if (e === 'end') this.hvtEscaped = true;
+    else if (e === 'stop') {
+      for (const p of this.people) {
+        if (p.asleep) { p.asleep = false; p.timer = 0; }
+        else if (p.def.ride?.car === 'truck' && !p.riding) makeAlert(p, this.world);
+      }
+    }
+    const leave = this.def.vip?.leaveAt;
+    const vip = leave !== undefined && this.missionT > leave ? this.people.find((p) => p.def.role === 'hvt' && p.alive && !p.out && (p.state === 'patrol' || p.state === 'suspect')) : null;
+    if (vip) {
+      vip.state = 'flee';
+      vip.indoors = false;
+      vip.timer = 0;
+      vip.route = [...(this.def.escape ?? [])];
+      this.events.message(this.def.vip!.flee, 'warn');
+    }
+  }
+
+  /** Kalan süre; sınır yoksa ya da kaçacak kimse kalmadıysa null. */
+  get timeLeft(): number | null {
+    if (!this.def.timeLimit || !this.people.some((p) => p.def.role === 'hvt' && p.alive && !p.out)) return null;
+    return Math.max(0, this.def.timeLimit - this.missionT);
+  }
+
+  private dropBox(box: Aabb) {
+    const all = this.builder!.colliders, i = all.indexOf(box);
+    if (i >= 0) all.splice(i, 1);
+  }
+
+  private hitProp(prop: Prop, at: THREE.Vector3, b: Bullet) {
+    const dist = at.distanceTo(b.from);
+    if (prop.kind === 'barrel') return this.explode(prop, true, dist);
+    this.hits++;
+    this.save.stats.hits++;
+    prop.alive = false;
+    if (prop.kind === 'engine') {
+      prop.box.prop = undefined;
+      this.convoy!.stop();
+      this.particles.spawn(at, 16, [0xfff0b0, 0xffc252, 0xffffff], { speed: 3, size: 0.12, life: 0.7, grav: 7 });
+      this.particles.spawn(at, 22, [0xd6dadb, 0xa9b0b3], { speed: 0.9, size: 0.45, life: 2.4, grav: -1.4, grow: 0.5, drag: 1.2 });
+      this.sfx.impact(dist, true);
+      this.sfx.hitBody();
+      this.events.hit('torso', false, dist, false, 'Motor vuruldu');
+      return;
+    }
+    this.dropBox(prop.box);
+    if (prop.node) prop.node.visible = false;
+    if (prop.light) prop.light.intensity = 0;
+    this.particles.spawn(prop.pos, 18, [0xffe9b0, 0xffd884, 0xffffff], { speed: 1.8, size: 0.1, life: 0.8, grav: 9 });
+    this.sfx.glass(dist);
+    const who = lure(this.world, prop.pos.x, prop.pos.y, prop.pos.z, prop.lure!);
+    this.events.hit('torso', false, dist, false, who ? 'Lamba söndü, biri bakmaya geliyor' : 'Lamba söndü');
+  }
+
+  /** Zırhı yok sayar; ince siperleri dağıtır, yakındaki varilleri de ateşler. */
+  private explode(prop: Prop, shot: boolean, dist = prop.pos.distanceTo(this.eye)) {
+    prop.alive = false;
+    this.dropBox(prop.box);
+    if (prop.node) prop.node.visible = false;
+    const at = prop.pos;
+    this.sfx.explosion(dist);
+    this.particles.spawn(at, 46, [0xffe9a0, 0xffa53a, 0xe8602a, 0xc8232c], { speed: 7.5, size: 0.8, life: 0.75, grav: -1, drag: 2.6, grow: 0.7 });
+    this.particles.spawn(at, 34, [0x3a3432, 0x57504c, 0x24201f], { speed: 3.6, size: 1, life: 2.4, grav: -2.2, drag: 1.4, grow: 0.8 });
+    this.particles.spawn(at, 22, [0xc8232c, 0x59463f, 0xffc252], { speed: 9, size: 0.2, life: 1.5, grav: 10, dir: new THREE.Vector3(0, 5, 0) });
+
+    const panels = this.builder!.panels;
+    for (const s of panels.slice()) {
+      if (s.pos.distanceTo(at) > BLAST) continue;
+      panels.splice(panels.indexOf(s), 1);
+      this.dropBox(s.box);
+      s.node.visible = false;
+      this.particles.spawn(s.pos, 22, s.dust, { speed: 4, size: 0.24, life: 1.2, grav: 9 });
+    }
+    for (const o of this.builder!.props) if (o.kind === 'barrel' && o.alive && o.pos.distanceTo(at) < BLAST) this.fuses.push({ t: 0.22, prop: o });
+
+    let n = 0;
+    for (const p of this.people) {
+      if (!p.alive || p.riding || p.def.role === 'plate') continue;
+      const d = p.pos.distanceTo(at);
+      if (d > BLAST) {
+        if (d < 45 && p.def.role === 'civil') makeSuspicious(p, this.world);
+        else if (d < 30) makeAlert(p, this.world);
+        continue;
+      }
+      const push = p.pos.clone().sub(at).setY(0).normalize().multiplyScalar(6).setY(3);
+      if (p.soldier && this.save.settings.gore) {
+        p.pose();
+        for (const f of [1, 2, 3, 4] as const) {
+          if (Math.random() > 0.75 - d * 0.07) continue;
+          const levels = JOINTS.filter((j) => j.f === f);
+          p.sever(f, levels[Math.floor(Math.random() * levels.length)].level, push);
+        }
+      }
+      if (p.soldier) p.dropGun(push);
+      else this.civilKilled = true;
+      p.hp = 0;
+      p.kill(push.x, push.z);
+      if (p.soldier && !p.out) { p.out = true; this.credit(p.pos.distanceTo(this.eye), false); n++; }
+    }
+    if (shot && n) { this.hits++; this.save.stats.hits++; }
+    if (n) this.events.hit('torso', true, dist, false, n > 1 ? `Patlama, ${n} düşman` : 'Patlama');
+  }
+
   private ejectShell() {
     this.sfx.shell();
     this.direction(V1);
@@ -512,6 +677,12 @@ export class Game {
     if (t <= 1) {
       const at = b.prev.clone().lerp(b.p, t);
       if (!who && wall && t === wall.t) {
+        if (wall.box.prop) {
+          this.hitProp(wall.box.prop, at, b);
+          this.removeBullet(b, at);
+          if (this.cine) this.cine.wide = true;
+          return;
+        }
         this.hole(at, b.v, 0.09);
         if (pierce(at, b.p, b.v, wall.box)) {
           // Delip geçti: girişte ve çıkışta malzemenin parçaları saçılır
@@ -521,6 +692,14 @@ export class Game {
           this.particles.spawn(at, 6, chips, { speed: 1.6, size: 0.1, life: 0.6, grav: 7, dir: new THREE.Vector3(0, 0.8, 1.2) });
           this.particles.spawn(b.p, 14, chips, { speed: 1.7, size: 0.12, life: 0.8, grav: 7, dir: b.v.clone().normalize().multiplyScalar(4) });
           this.sfx.impact(at.distanceTo(this.eye), metal);
+          const inner = this.inside(at, b.p, b.pierced);
+          if (inner) {
+            at.lerp(b.p, inner.body.t);
+            this.strike(inner.who, inner.body, at, b);
+            if (this.stats.pierce) b.pierced.add(inner.who);
+            else this.removeBullet(b, at);
+            return;
+          }
           this.noise(b.p, false);
           return;
         }
@@ -667,7 +846,7 @@ export class Game {
       if (body) {
         // Vurulanı ancak yakınındakiler hemen fark eder
         if (d < 9) makeAlert(p, this.world);
-        else if (d < 20 || p.def.role === 'hvt') makeSuspicious(p, this.world);
+        else if (d < 20 || (p.def.role === 'hvt' && !p.indoors)) makeSuspicious(p, this.world);
       } else if (d < 3.5) makeAlert(p, this.world);
       else if (d < (p.def.role === 'hvt' ? 45 : 24)) makeSuspicious(p, this.world);
     }
@@ -677,9 +856,9 @@ export class Game {
     if (this.alarm || this.def.practice) return;
     this.alarm = true;
     const hvt = this.people.some((p) => p.def.role === 'hvt' && p.alive);
-    if (this.def.id !== 'kar') {
+    if (!this.def.duel) {
       this.sfx.alarm();
-      this.events.message(hvt ? 'Alarm! Tüccar kaçıyor' : 'Alarm! Yerini arıyorlar', 'bad');
+      this.events.message(hvt ? `Alarm! ${this.def.vip?.flee ?? 'Hedef kaçıyor'}` : 'Alarm! Yerini arıyorlar', 'bad');
     }
   }
 
@@ -721,7 +900,8 @@ export class Game {
     if (!this.pendingEnd) {
       if (this.hp <= 0) this.pendingEnd = { win: false, reason: 'Vuruldun. Üzerine nişan aldıklarında siperde kal.' };
       else if (this.civilKilled) this.pendingEnd = { win: false, reason: 'Bir sivil vuruldu.' };
-      else if (this.hvtEscaped) this.pendingEnd = { win: false, reason: 'Tüccar kaçtı.' };
+      else if (this.hvtEscaped) this.pendingEnd = { win: false, reason: this.def.vip?.lost ?? 'Hedef kaçtı.' };
+      else if (this.timeLeft === 0) this.pendingEnd = { win: false, reason: `Süre doldu. ${this.def.vip?.lost ?? ''}` };
       else if (this.targetsLeft === 0) this.pendingEnd = { win: true, reason: '' };
       else if (this.ammo === 0 && this.reserve === 0 && this.bullets.length === 0) {
         this.outT += dt;
@@ -746,10 +926,11 @@ export class Game {
       if (this.heads) lines.push([`Kafa vuruşu: ${this.heads}`, this.heads * 40]);
       if (this.distBonus) lines.push(['Uzak atış', this.distBonus]);
       if (acc >= 0.999) lines.push(['Her mermi isabet', 200]);
-      if (!this.alarm && this.def.id !== 'kar') lines.push(['Alarm çalmadı', 200]);
-      if (this.def.id === 'kar' && this.hp > 99) lines.push(['Yara almadan', 200]);
+      if (!this.alarm && !this.def.duel) lines.push(['Alarm çalmadı', 200]);
+      if (this.def.duel && this.hp > 99) lines.push(['Yara almadan', 200]);
+      if (this.def.timeLimit) lines.push(['Kalan süre', Math.max(0, Math.round(this.def.timeLimit - this.missionT)) * 3]);
     }
-    const quiet = this.def.id === 'kar' ? this.hp > 60 : !this.alarm;
+    const quiet = this.def.duel ? this.hp > 60 : !this.alarm;
     return {
       win, reason, kills: this.kills, heads: this.heads, shots: this.shots, hits: this.hits, longest: this.longest, quiet,
       lines, score: lines.reduce((s, l) => s + l[1], 0), stars: win ? 1 + (acc >= 0.7 ? 1 : 0) + (quiet ? 1 : 0) : 0,
@@ -797,6 +978,7 @@ export class Game {
     if (this.rangeT <= 0 && this.scopeT > 0.5) { this.rangeT = 0.08; this.measure(); }
     for (const f of this.builder!.animated) f(t, this.wind);
     if (this.snow) this.animateSnow(dt);
+    if (this.rain) this.animateRain(dt);
     this.drawDynamic(cam);
 
     const u = this.pipe.uniforms;
@@ -832,7 +1014,7 @@ export class Game {
       c.hold -= dt;
       const side = V2.crossVectors(c.dir, UP).normalize();
       cam.fov = 42;
-      cam.position.copy(c.at).addScaledVector(c.dir, -5).addScaledVector(side, this.orbit * (2.2 + (1.15 - c.hold) * 0.5)).addScaledVector(UP, 1.1);
+      cam.position.copy(c.at).addScaledVector(c.dir, c.wide ? -17 : -5).addScaledVector(side, this.orbit * (2.2 + (1.15 - c.hold) * 0.5)).addScaledVector(UP, c.wide ? 6 : 1.1);
       cam.lookAt(c.at);
       if (c.hold <= 0) this.endCine();
     }
@@ -843,11 +1025,25 @@ export class Game {
     for (let i = 0; i < a.count; i++) {
       let x = a.getX(i) + (this.wind.x * 0.5 + Math.sin(i + this.time) * 0.4) * dt, y = a.getY(i) - (1.6 + (i % 5) * 0.3) * dt;
       if (y < 0) y += 40;
-      if (x > 30) x -= 60;
+      if (x > 30) x -= 60; else if (x < -30) x += 60;
       a.setXYZ(i, x, y, a.getZ(i));
     }
     a.needsUpdate = true;
     this.snow!.position.set(this.eye.x, this.eye.y - 20, this.eye.z);
+  }
+
+  private animateRain(dt: number) {
+    const a = this.rain!.geometry.getAttribute('position') as THREE.BufferAttribute, p = a.array as Float32Array;
+    const sx = this.wind.x * 0.7, sy = -26, len = 0.035;
+    for (let i = 0; i < p.length; i += 6) {
+      let x = p[i] + sx * dt, y = p[i + 1] + sy * dt;
+      if (y < 0) y += 34;
+      if (x > 25) x -= 50; else if (x < -25) x += 50;
+      p[i] = x; p[i + 1] = y;
+      p[i + 3] = x + sx * len; p[i + 4] = y + sy * len; p[i + 5] = p[i + 2];
+    }
+    a.needsUpdate = true;
+    this.rain!.position.set(this.eye.x, this.eye.y - 17, this.eye.z);
   }
 
   private drawDynamic(cam: THREE.PerspectiveCamera) {

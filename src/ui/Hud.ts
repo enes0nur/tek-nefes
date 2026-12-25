@@ -12,7 +12,7 @@ const nf = (n: number, d = 0) => n.toLocaleString('tr-TR', { minimumFractionDigi
 /** Oyun içi göstergeler ve dürbün katmanı. */
 export class Hud {
   private g: CanvasRenderingContext2D;
-  private tl = el('tl', '<div class="goal"></div><div class="targets"></div><div class="status"></div>');
+  private tl = el('tl', '<div class="goal"></div><div class="targets"></div><div class="status"></div><div class="clock"></div>');
   private windBox = el('wind', '<canvas width="39" height="15"></canvas><span></span>');
   private br = el('br', '<div class="rounds"></div><span></span>');
   private bl = el('bl hp', '<span>Sağlık</span><div class="bar"><i></i></div>');
@@ -83,11 +83,15 @@ export class Hud {
     const targets = this.tl.children[1] as HTMLElement;
     this.set(targets, `${alive}/${total}`, () => { targets.innerHTML = Array.from({ length: total }, (_, i) => `<i class="${i < alive ? '' : 'off'}"></i>`).join(''); });
     const st = this.tl.children[2] as HTMLElement;
-    const duel = game.def.id === 'kar', practice = !!game.def.practice;
+    const duel = !!game.def.duel, practice = !!game.def.practice;
     this.set(st, game.status + game.def.id, () => {
       st.dataset.s = duel ? '' : game.status;
       st.textContent = practice || duel ? '' : { gizli: 'Fark edilmedin', suphe: 'Şüphelendiler', alarm: 'Alarm verildi' }[game.status];
     });
+
+    const left = game.timeLeft, clock = this.tl.children[3] as HTMLElement;
+    const time = left === null ? '' : `Tahliyeye ${Math.floor(Math.ceil(left) / 60)}:${String(Math.ceil(left) % 60).padStart(2, '0')}`;
+    this.set(clock, time, () => { clock.textContent = time; clock.classList.toggle('late', left !== null && left <= 30); });
 
     const cw = Math.round(game.crossWind * 10) / 10;
     this.set(this.windBox, String(cw), () => {
@@ -115,7 +119,7 @@ export class Hud {
       this.breath.classList.toggle('tired', game.exhausted > 0);
       (this.breath.querySelector('i') as HTMLElement).style.width = `${Math.round(game.breath * 100)}%`;
       this.breath.children[0].textContent = game.exhausted > 0 ? 'Nefes toparlanıyor' : game.holding ? 'Nefes tutuluyor' : 'Shift: nefes tut';
-      this.dist.innerHTML = game.range ? `${nf(game.range)} m${game.soft ? '<small>Mermi deler</small>' : ''}` : '– m';
+      this.dist.innerHTML = game.range ? `${nf(game.range)} m${game.propLabel || game.soft ? `<small>${game.propLabel || 'Mermi deler'}</small>` : ''}` : '– m';
     }
     this.hold.hidden = restartHold <= 0.15;
     (this.hold.querySelector('i') as HTMLElement).style.width = `${Math.min(100, restartHold * 100)}%`;

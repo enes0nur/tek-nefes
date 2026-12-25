@@ -1,4 +1,5 @@
 import type { Vector3 } from 'three';
+import type { Prop } from '../levels/LevelBuilder';
 
 export const GRAVITY = 9.81;
 /** Rüzgârın (m/sn) mermiye verdiği yatay ivme katsayısı. */
@@ -35,6 +36,8 @@ export interface Aabb {
   /** Delinebilir yüzey: merminin geçerken yitirdiği hız oranı. Yoksa mermi durur. */
   loss?: number;
   dust?: number[];
+  /** Vurulunca bir şey yapan nesne: lamba, yakıt varili, motor. */
+  prop?: Prop;
 }
 
 /** Bu hızın (m/sn) altına düşecek mermi yüzeyi delemez. */

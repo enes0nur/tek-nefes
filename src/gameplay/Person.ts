@@ -5,7 +5,7 @@ import type { BoxBatch } from '../rendering/BoxBatch';
 import { BODY_SCALE, detached, JOINTS, SIDE, type FrameId } from './Anatomy';
 import { segmentAabb, type Aabb } from './Ballistics';
 
-export type State = 'patrol' | 'suspect' | 'cover' | 'fight' | 'flee' | 'cower' | 'bleed' | 'dead' | 'gone';
+export type State = 'patrol' | 'suspect' | 'cover' | 'fight' | 'flee' | 'lure' | 'cower' | 'bleed' | 'dead' | 'gone';
 export type Part = 'head' | 'torso' | 'arm' | 'leg';
 export interface BodyHit { t: number; part: Part; frame: FrameId }
 
@@ -55,7 +55,7 @@ export class Person {
   noticed = false;
   shots = 0;
   goal: THREE.Vector3 | null = null;
-  route: [number, number][] = [];
+  route: [number, number, number?][] = [];
   spot = 0;
   /** Keskin nişancının parlaması: 0 yok, 1 kısa, 2 sabit nişan. */
   glint = 0;
@@ -71,6 +71,12 @@ export class Person {
   out = false;
   disarmed = false;
   bleedT = 0;
+  /** Konvoy aracının içinde. */
+  riding: boolean;
+  asleep: boolean;
+  indoors: boolean;
+  /** Kaçış noktasında beklediği süre. */
+  boardT = 0;
   pool = 0;
   private walk = 0;
   private flash = 0;
@@ -79,6 +85,10 @@ export class Person {
     const [x, z] = def.path[0];
     this.pos.set(x, def.y ?? ground(x, z), z);
     if (def.spots) this.pos.set(...def.spots[0]);
+    this.riding = !!def.ride;
+    this.asleep = !!def.asleep;
+    this.indoors = !!def.indoors;
+    if (this.riding || this.asleep) this.crouch = 1;
     this.homeYaw = this.yaw = ((def.face ?? 0) * Math.PI) / 180;
     this.wait = 0.5 + Math.random() * (def.wait ?? 2);
     this.hp = def.role === 'heavy' ? 200 : 100;
@@ -121,7 +131,7 @@ export class Person {
 
   /** Mermi parçasının vücuda ilk değdiği yer. Kollar tüfeği tuttuğu pozda sınanır. */
   hit(a: THREE.Vector3, b: THREE.Vector3): BodyHit | null {
-    if (!this.alive || (this.def.role === 'plate' && this.deadT > 0)) return null;
+    if (!this.alive || this.indoors || (this.def.role === 'plate' && this.deadT > 0)) return null;
     const { x, z } = this.pos;
     if (Math.min(a.z, b.z) - 1.2 > z || Math.max(a.z, b.z) + 1.2 < z || Math.min(a.x, b.x) - 1.2 > x || Math.max(a.x, b.x) + 1.2 < x) return null;
     let best: BodyHit | null = null;
@@ -326,7 +336,7 @@ export class Person {
 
   /** `ghost`: X-ray'deki saydam dış hat; yara ve işaret çizilmez. */
   draw(b: BoxBatch, glow: BoxBatch | null) {
-    if (this.state === 'gone') return;
+    if (this.state === 'gone' || this.indoors) return;
     if (this.def.role === 'plate') return this.drawPlate(b);
     this.pose();
     const { o, c } = this.colors;
@@ -353,7 +363,7 @@ export class Person {
     }
     if (!glow) return;
     this.drawDamage(b);
-    if (this.state === 'suspect' || (this.alerted && this.shoutT > 0 && !this.out)) this.drawMark(glow, (2.15 - this.crouch * 0.72) * BODY_SCALE + 0.15, this.alerted ? 0xff5a3c : 0xffd23f);
+    if (this.state === 'suspect' || this.state === 'lure' || (this.alerted && this.shoutT > 0 && !this.out)) this.drawMark(glow, (2.15 - this.crouch * 0.72) * BODY_SCALE + 0.15, this.alerted ? 0xff5a3c : 0xffd23f);
   }
 
   private drawDamage(b: BoxBatch) {
